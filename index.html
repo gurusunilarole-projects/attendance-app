@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attendance</title>
+<style>
+:root{--bg:#eef3ee;--card:#fff;--ink:#16261c;--mute:#5d7064;--line:#cdd9d0;--ok:#1f7a4d;--no:#a8402f;--accent:#1f7a4d}
+@media (prefers-color-scheme:dark){:root{--bg:#101a14;--card:#18261d;--ink:#e6f0e9;--mute:#9bb0a2;--line:#2c4034;--ok:#4cc58a;--no:#e27d6b;--accent:#4cc58a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Georgia,'Times New Roman',serif;min-height:100vh;display:grid;place-items:center;padding:20px}
+main{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px 24px}
+h1{font-size:28px;line-height:1.15;margin:0 0 6px}
+p{margin:0 0 18px;color:var(--mute)}
+label{display:block;font:600 14px system-ui,sans-serif;margin-bottom:6px}
+input{width:100%;font:17px system-ui,sans-serif;padding:13px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink);margin-bottom:16px}
+input:focus,button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+button{font:600 17px system-ui,sans-serif;padding:16px;border:0;border-radius:8px;color:#fff;cursor:pointer;width:100%}
+.yes{background:var(--ok)}.no{background:var(--no)}.pri{background:var(--accent);color:#fff}
+button:disabled{opacity:.5}
+#msg{margin-top:16px;font:15px system-ui,sans-serif;min-height:22px}
+.err{color:var(--no)}.good{color:var(--ok)}
+.link{word-break:break-all;font:14px system-ui,sans-serif;background:var(--bg);padding:12px;border-radius:8px;margin:12px 0}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<!-- STUDENT VIEW -->
+<section id="student" hidden>
+  <h1>Are you present?</h1>
+  <p>Enter your name, then answer. Your location is checked when you tap.</p>
+  <label for="name">Your name</label>
+  <input id="name" autocomplete="name" placeholder="Full name">
+  <div class="row">
+    <button class="yes" data-a="Present">Present</button>
+    <button class="no" data-a="Absent">Absent</button>
+  </div>
+</section>
+
+<!-- ADMIN VIEW (open this file with #admin at the end) -->
+<section id="admin" hidden>
+  <h1>Start attendance</h1>
+  <p>Stand where the class is. Your location becomes the centre of the allowed area.</p>
+  <label for="radius">Allowed radius (metres)</label>
+  <input id="radius" type="number" value="50" min="10">
+  <button class="pri" id="start">Start session</button>
+  <div id="out" hidden>
+    <div class="link" id="link"></div>
+    <button class="pri" id="copy">Copy student link</button>
+  </div>
+</section>
+<div id="msg" role="status"></div>
+</main>
+
+<script>
+// 1. PASTE YOUR MAKE.COM WEBHOOK URL HERE
+const WEBHOOK = "PASTE_YOUR_MAKE_WEBHOOK_URL_HERE";
+
+const $ = id => document.getElementById(id);
+const say = (t, c) => { $("msg").textContent = t; $("msg").className = c || ""; };
+const qs = new URLSearchParams(location.search);
+
+function getPos() {
+  return new Promise((res, rej) => {
+    if (!navigator.geolocation) return rej(new Error("This browser has no location support."));
+    navigator.geolocation.getCurrentPosition(res,
+      () => rej(new Error("Location is blocked. Allow location for this page and try again.")),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  });
+}
+// Haversine distance in metres
+function dist(a, b, c, d) {
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const h = Math.sin(r(c - a) / 2) ** 2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(r(d - b) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+if (location.hash === "#admin") {
+  $("admin").hidden = false;
+  $("start").onclick = async () => {
+    try {
+      say("Getting your location…");
+      const p = (await getPos()).coords;
+      const code = Math.floor(1000 + Math.random() * 9000);
+      const base = location.href.split("#")[0].split("?")[0];
+      const url = `${base}?code=${code}&lat=${p.latitude.toFixed(6)}&lng=${p.longitude.toFixed(6)}&r=${$("radius").value}`;
+      $("link").textContent = url; $("out").hidden = false;
+      say(`Session ${code} started. Share the link with students.`, "good");
+    } catch (e) { say(e.message, "err"); }
+  };
+  $("copy").onclick = () => navigator.clipboard.writeText($("link").textContent).then(() => say("Link copied.", "good"));
+} else {
+  $("student").hidden = false;
+  const code = qs.get("code"), lat = +qs.get("lat"), lng = +qs.get("lng"), r = +qs.get("r");
+  if (!code || !lat || !lng) { $("student").hidden = true; say("This link is incomplete. Ask your teacher for the session link.", "err"); }
+  else document.querySelectorAll("button[data-a]").forEach(b => b.onclick = async () => {
+    const name = $("name").value.trim();
+    if (!name) return say("Enter your name first.", "err");
+    if (localStorage.getItem("done-" + code)) return say("You already answered for this session.", "err");
+    document.querySelectorAll("button").forEach(x => x.disabled = true);
+    try {
+      say("Checking your location…");
+      const p = (await getPos()).coords;
+      const d = Math.round(dist(lat, lng, p.latitude, p.longitude));
+      const inRange = d <= r;
+      const answer = b.dataset.a;
+      const res = await fetch(WEBHOOK, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name, answer, session: code, distance_m: d, in_range: inRange ? "Yes" : "No",
+          final_status: (answer === "Present" && inRange) ? "Present" : (answer === "Present" ? "Present (outside range)" : "Absent"),
+          lat: p.latitude, lng: p.longitude, time: new Date().toISOString()
+        })
+      });
+      if (!res.ok) throw new Error("Could not save your answer. Try again.");
+      localStorage.setItem("done-" + code, "1");
+      $("student").hidden = true;
+      say(inRange || answer === "Absent" ? "Done. Your answer is recorded." : `Recorded, but you are ${d} m away, outside the ${r} m area.`, inRange || answer === "Absent" ? "good" : "err");
+    } catch (e) {
+      say(e.message, "err");
+      document.querySelectorAll("button").forEach(x => x.disabled = false);
+    }
+  });
+}
+</script>
+</body>
+</html>
